@@ -1,1 +1,3 @@
-- تحسينات الأداء وقارئ صوت النظام / Performance and system voice
+- أداء أخف وحركة أنعم للكاميرا والقطع
+- الناطق يعمل الآن مع الموسيقى والمؤثرات دون قطع
+- Smoother camera and tokens; speech no longer cuts the music

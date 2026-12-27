@@ -3,6 +3,8 @@ package com.almsaraltaly.tycooncity;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Intent;
+import android.media.AudioAttributes;
+import android.util.Base64;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -172,28 +174,78 @@ public class MainActivity extends Activity {
     private void initTts() {
         tts = new TextToSpeech(getApplicationContext(), status -> {
             if (status == TextToSpeech.SUCCESS) {
+                try {
+                    tts.setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_GAME)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
+                } catch (Exception ignored) { }
                 tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-                    @Override public void onStart(String id) { js("window.__tts&&window.__tts(" + id + ",'start')"); }
-                    @Override public void onDone(String id) { js("window.__tts&&window.__tts(" + id + ",'end')"); }
-                    @Override public void onError(String id) { js("window.__tts&&window.__tts(" + id + ",'error')"); }
-                    @Override public void onError(String id, int code) { js("window.__tts&&window.__tts(" + id + ",'error')"); }
+                    @Override public void onStart(String id) {
+                        if (!id.startsWith("s")) js("window.__tts&&window.__tts(" + id + ",'start')");
+                    }
+                    @Override public void onDone(String id) {
+                        if (id.startsWith("s")) synthDone(Integer.parseInt(id.substring(1)));
+                        else js("window.__tts&&window.__tts(" + id + ",'end')");
+                    }
+                    @Override public void onError(String id) { ttsErr(id); }
+                    @Override public void onError(String id, int code) { ttsErr(id); }
                 });
                 synchronized (ttsQueue) {
                     ttsReady = true;
-                    for (Object[] q : ttsQueue) doSpeak((Integer) q[0], (String) q[1], (String) q[2], (Float) q[3], (String) q[4]);
+                    for (Object[] q : ttsQueue) doSpeak((Integer) q[0], (String) q[1], (String) q[2], (Float) q[3], (String) q[4], (Boolean) q[5]);
                     ttsQueue.clear();
                 }
                 js("try{speechSynthesis.onvoiceschanged&&speechSynthesis.onvoiceschanged()}catch(e){}");
             } else {
                 synchronized (ttsQueue) {
-                    for (Object[] q : ttsQueue) js("window.__tts&&window.__tts(" + q[0] + ",'error')");
+                    for (Object[] q : ttsQueue) failItem((Integer) q[0], (Boolean) q[5]);
                     ttsQueue.clear();
                 }
             }
         });
     }
 
-    private void doSpeak(int id, String text, String lang, float rate, String voiceName) {
+    private void failItem(int id, boolean synth) {
+        if (synth) js("window.__ttsAudio&&window.__ttsAudio(" + id + ",'')");
+        else js("window.__tts&&window.__tts(" + id + ",'error')");
+    }
+
+    private void ttsErr(String id) {
+        if (id.startsWith("s")) {
+            try {
+                int n = Integer.parseInt(id.substring(1));
+                new File(getCacheDir(), "tts_" + n + ".wav").delete();
+                failItem(n, true);
+            } catch (Exception ignored) { }
+        } else {
+            js("window.__tts&&window.__tts(" + id + ",'error')");
+        }
+    }
+
+    /** Reads the synthesized WAV and hands it to the page (played through the game's own AudioContext). */
+    private void synthDone(final int id) {
+        io.execute(new Runnable() {
+            @Override public void run() {
+                File f = new File(getCacheDir(), "tts_" + id + ".wav");
+                try {
+                    java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                    try (InputStream in = new java.io.FileInputStream(f)) {
+                        byte[] buf = new byte[32768];
+                        int n;
+                        while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+                    }
+                    if (bo.size() < 100) { failItem(id, true); return; }
+                    js("window.__ttsAudio&&window.__ttsAudio(" + id + ",\"" + Base64.encodeToString(bo.toByteArray(), Base64.NO_WRAP) + "\")");
+                } catch (Exception e) {
+                    failItem(id, true);
+                } finally {
+                    try { f.delete(); } catch (Exception ignored) { }
+                }
+            }
+        });
+    }
+
+    private void doSpeak(int id, String text, String lang, float rate, String voiceName, boolean synth) {
         try {
             Voice chosen = null;
             if (voiceName != null && !voiceName.isEmpty()) {
@@ -208,20 +260,35 @@ public class MainActivity extends Activity {
                 if (r < TextToSpeech.LANG_AVAILABLE) tts.setLanguage(new Locale(loc.getLanguage()));
             }
             tts.setSpeechRate(Math.max(0.5f, Math.min(2.5f, rate)));
-            int res = tts.speak(text, TextToSpeech.QUEUE_ADD, null, String.valueOf(id));
-            if (res == TextToSpeech.ERROR) js("window.__tts&&window.__tts(" + id + ",'error')");
+            int res;
+            if (synth) {
+                File out = new File(getCacheDir(), "tts_" + id + ".wav");
+                res = tts.synthesizeToFile(text, new Bundle(), out, "s" + id);
+            } else {
+                res = tts.speak(text, TextToSpeech.QUEUE_ADD, null, String.valueOf(id));
+            }
+            if (res == TextToSpeech.ERROR) failItem(id, synth);
         } catch (Exception e) {
-            js("window.__tts&&window.__tts(" + id + ",'error')");
+            failItem(id, synth);
         }
     }
 
     private class TtsBridge {
         @JavascriptInterface
         public void speak(int id, String text, String lang, float rate, String voice) {
+            enqueue(id, text, lang, rate, voice, false);
+        }
+
+        @JavascriptInterface
+        public void synth(int id, String text, String lang, float rate, String voice) {
+            enqueue(id, text, lang, rate, voice, true);
+        }
+
+        private void enqueue(int id, String text, String lang, float rate, String voice, boolean synth) {
             synchronized (ttsQueue) {
-                if (!ttsReady) { ttsQueue.add(new Object[]{id, text, lang, rate, voice}); return; }
+                if (!ttsReady) { ttsQueue.add(new Object[]{id, text, lang, rate, voice, synth}); return; }
             }
-            doSpeak(id, text, lang, rate, voice);
+            doSpeak(id, text, lang, rate, voice, synth);
         }
 
         @JavascriptInterface

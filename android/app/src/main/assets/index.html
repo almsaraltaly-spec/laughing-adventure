@@ -81,7 +81,7 @@ button:focus-visible,input:focus-visible{outline:3px solid #fff;outline-offset:2
 .cnb{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;text-align:center;font-weight:900;color:var(--ink);font-size:15px;line-height:1.05}
 .cnb .big{font-family:var(--fd);font-size:34px;line-height:1}.cnb .em{font-size:44px;line-height:1}
 .jailbox{position:absolute;right:6px;top:6px;width:80px;height:80px;border:3px solid #20321f;background:repeating-linear-gradient(90deg,#f6a21e 0 12px,#20321f 12px 15px)}
-.tk{position:absolute;width:40px;height:40px;margin:-20px 0 0 -20px;transform-origin:50% 100%;transform:rotateZ(calc(var(--rz,0deg)*-1)) rotateX(calc(var(--ta,0deg)*-1));transition:left .22s linear,top .22s linear,transform .6s;z-index:5}
+.tk{position:absolute;left:0;top:0;width:40px;height:40px;margin:-20px 0 0 -20px;transform-origin:50% 100%;transform:rotateZ(calc(var(--rz,0deg)*-1)) rotateX(calc(var(--ta,0deg)*-1));translate:var(--x,0px) var(--y,0px);transition:translate .22s linear,transform .6s;z-index:5}
 .tki{width:100%;height:100%;border-radius:50%;display:grid;place-items:center;font-size:23px;border:3px solid #fff;background:var(--c);box-shadow:0 6px 0 #0005,0 10px 12px #0006}
 .tk.act{z-index:6}.tk.act .tki{animation:bob .9s ease-in-out infinite}.tk.hop .tki{animation:hop .22s}
 @keyframes bob{50%{transform:translateY(-7px)}}@keyframes hop{50%{transform:translateY(-18px) scale(1.15)}}
@@ -460,7 +460,7 @@ body.kbd :focus{outline:3px solid #ffd54a!important;outline-offset:2px;border-ra
 .seg button:focus-visible,.togr:focus-visible{box-shadow:0 0 0 3px #ffd54a}
 
 /* ---- smooth / lite mode: fewer effects for weak phones ---- */
-#world{will-change:transform}.t{contain:layout paint}
+.t{contain:layout paint}
 body.lite .fl,body.lite #home .bgtiles{display:none}
 body.lite .logo.anim,body.lite .logo.anim b,body.lite .logo.anim small,body.lite .tk.act .tki,body.lite .pc.act,body.lite .sb.badge .ci::after,body.lite #endBtn.pulse,body.lite .dhint{animation:none!important}
 body.lite .logo b,body.lite .felt .lg,body.lite .felt .lg b,body.lite .logo{text-shadow:0 3px 0 #0007!important}
@@ -498,17 +498,39 @@ body.lite .cf{display:none}
 <div id="tradeUI"></div><div id="pop"></div><div id="banner"></div><div id="live" class="sr" aria-live="polite"></div>
 </div>
 <script>
-/* Android bridge: route speechSynthesis to the phone's system text-to-speech */
+/* Android bridge: route speechSynthesis to the phone's system text-to-speech.
+   The system engine synthesizes to a WAV that is played through the game's own AudioContext,
+   so speech mixes with music and effects (no audio-focus ducking / cutting). Falls back to direct speaking. */
 (function(){if(!window.AndroidTTS)return;
- var id=0,pend=new Map(),voices=[];
+ var id=0,pend=new Map(),voices=[],bufs=new Map(),cur=0,curSrc=null,gen=0,spGain=null,direct=new Set();
  try{voices=JSON.parse(AndroidTTS.voices()||"[]").map(function(v){return{name:v.n,lang:v.l,localService:!v.o,default:false,voiceURI:v.n}})}catch(e){}
  function U(t){this.text=t;this.lang="";this.voice=null;this.rate=1;this.pitch=1;this.volume=1;this.onstart=null;this.onend=null;this.onerror=null}
+ function fire(u,k,a){try{u[k]&&u[k](a||{})}catch(e){}}
+ function ctx(){try{return window.ac&&window.ac()}catch(e){return null}}
+ function speakDirect(i,u){direct.add(i);try{AndroidTTS.speak(i,String(u.text),(u.voice&&u.voice.lang)||u.lang||"",u.rate||1,(u.voice&&u.voice.name)||"")}catch(e){direct.delete(i);pend.delete(i);fire(u,"onerror",{error:"synthesis-failed"})}}
+ function pump(){if(cur)return;var ids=Array.from(pend.keys()).sort(function(a,b){return a-b});if(!ids.length)return;var i=ids[0];if(direct.has(i))return;
+  var b=bufs.get(i);if(!b)return;var u=pend.get(i),c=ctx();
+  if(b==="fail"||!c){bufs.delete(i);speakDirect(i,u);return}
+  cur=i;bufs.delete(i);var g=gen;
+  try{if(!spGain){spGain=c.createGain();spGain.gain.value=1.4;spGain.connect(c.destination)}
+   var s=c.createBufferSource();s.buffer=b;s.connect(spGain);curSrc=s;
+   s.onended=function(){if(g!==gen||cur!==i)return;cur=0;curSrc=null;pend.delete(i);fire(u,"onend");pump()};
+   fire(u,"onstart");s.start()}catch(e){cur=0;curSrc=null;pend.delete(i);fire(u,"onerror",{error:"synthesis-failed"});pump()}}
  var ss={get speaking(){return pend.size>0},get pending(){return pend.size>1},paused:false,onvoiceschanged:null,
   getVoices:function(){return voices},
-  speak:function(u){if(u.volume===0||!u.text||!String(u.text).trim())return;var i=++id;pend.set(i,u);try{AndroidTTS.speak(i,String(u.text),(u.voice&&u.voice.lang)||u.lang||"",u.rate||1,(u.voice&&u.voice.name)||"")}catch(e){pend.delete(i)}},
-  cancel:function(){var a=Array.from(pend.values());pend.clear();try{AndroidTTS.stop()}catch(e){}a.forEach(function(u){try{u.onerror&&u.onerror({error:"canceled"})}catch(e){}})},
+  speak:function(u){if(u.volume===0||!u.text||!String(u.text).trim())return;var i=++id;pend.set(i,u);
+   var c=ctx();if(!c){speakDirect(i,u);return}
+   try{AndroidTTS.synth(i,String(u.text),(u.voice&&u.voice.lang)||u.lang||"",u.rate||1,(u.voice&&u.voice.name)||"")}catch(e){bufs.set(i,"fail");pump()}},
+  cancel:function(){gen++;var a=Array.from(pend.values());pend.clear();bufs.clear();direct.clear();cur=0;try{curSrc&&curSrc.stop()}catch(e){}curSrc=null;try{AndroidTTS.stop()}catch(e){}a.forEach(function(u){fire(u,"onerror",{error:"canceled"})})},
   pause:function(){},resume:function(){}};
- window.__tts=function(i,ev){var u=pend.get(i);if(!u)return;try{if(ev==="start"){u.onstart&&u.onstart({})}else{pend.delete(i);if(ev==="end"){u.onend&&u.onend({})}else{u.onerror&&u.onerror({error:"synthesis-failed"})}}}catch(e){}};
+ /* native -> JS: direct speaking events */
+ window.__tts=function(i,ev){var u=pend.get(i);if(!u)return;if(ev==="start"){fire(u,"onstart")}else{pend.delete(i);direct.delete(i);fire(u,ev==="end"?"onend":"onerror",ev==="end"?{}:{error:"synthesis-failed"});pump()}};
+ /* native -> JS: synthesized audio (base64 WAV) or failure */
+ window.__ttsAudio=function(i,b64){if(!pend.has(i))return;var c=ctx();if(!c||!b64){bufs.set(i,"fail");pump();return}
+  try{var bin=atob(b64),n=bin.length,a=new Uint8Array(n);for(var k=0;k<n;k++)a[k]=bin.charCodeAt(k);
+   var done=function(buf){if(!pend.has(i))return;bufs.set(i,buf);pump()};
+   var p=c.decodeAudioData(a.buffer,done,function(){if(pend.has(i)){bufs.set(i,"fail");pump()}});if(p&&p.catch)p.catch(function(){})}
+  catch(e){bufs.set(i,"fail");pump()}};
  try{Object.defineProperty(window,"speechSynthesis",{value:ss,configurable:true})}catch(e){window.speechSynthesis=ss}
  window.SpeechSynthesisUtterance=U;
  setTimeout(function(){try{ss.onvoiceschanged&&ss.onvoiceschanged()}catch(e){}},300);
@@ -625,7 +647,7 @@ const rnd=n=>Math.floor(Math.random()*n);
 let AC=null,MG=null;
 function ac(){if(!AC){try{AC=new(window.AudioContext||window.webkitAudioContext)({latencyHint:"playback"});MG=AC.createGain();MG.gain.value=.7;MG.connect(AC.destination)}catch(e){}}if(AC&&AC.state==="suspended")AC.resume();return AC}
 function tone(f,d=.15,type="sine",v=.15,t0=0,f2){if(!CFG.sound||SIM)return;const a=ac();if(!a)return;const o=a.createOscillator(),g=a.createGain(),t=a.currentTime+t0;o.type=type;o.frequency.setValueAtTime(f,t);if(f2)o.frequency.exponentialRampToValueAtTime(f2,t+d);g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(v,t+.012);g.gain.exponentialRampToValueAtTime(.0001,t+d);o.connect(g);g.connect(MG);o.start(t);o.stop(t+d+.03)}
-function noise(d=.1,v=.2,t0=0,fq=2000){if(!CFG.sound||SIM)return;const a=ac();if(!a)return;const n=Math.floor(a.sampleRate*d),b=a.createBuffer(1,n,a.sampleRate),c=b.getChannelData(0);for(let i=0;i<n;i++)c[i]=(Math.random()*2-1)*(1-i/n);const s=a.createBufferSource(),f=a.createBiquadFilter(),g=a.createGain();f.type="bandpass";f.frequency.value=fq;g.gain.value=v;s.buffer=b;s.connect(f);f.connect(g);g.connect(MG);s.start(a.currentTime+t0)}
+function noise(d=.1,v=.2,t0=0,fq=2000){if(!CFG.sound||SIM)return;const a=ac();if(!a)return;const t=a.currentTime+t0,s=a.createBufferSource(),f=a.createBiquadFilter(),g=a.createGain();f.type="bandpass";f.frequency.value=fq;g.gain.setValueAtTime(v,t);g.gain.linearRampToValueAtTime(0,t+d);s.buffer=nbuf(a);s.connect(f);f.connect(g);g.connect(MG);s.start(t,Math.random()*.5);s.stop(t+d+.02)}
 const sfx={click(){tone(700,.05,"square",.06)},step(){tone(280+rnd(80),.07,"triangle",.14)},dice(){for(let i=0;i<10;i++)noise(.06,.35,i*.08,1200+rnd(2800))},
 coin(){tone(988,.07,"square",.08);tone(1319,.3,"square",.08,.07)},pay(){tone(440,.12,"sawtooth",.08);tone(300,.25,"sawtooth",.08,.1)},
 setDone(){[523,659,784,1047,1319,1568].forEach((f,i)=>{tone(f,.22,"square",.07,i*.09);tone(f/2,.22,"triangle",.07,i*.09)});noise(.25,.2,.5,7000)},buy(){[523,659,784,1047].forEach((f,i)=>tone(f,.12,"square",.08,i*.06));noise(.1,.2,.25,6000)},card(){noise(.18,.3,0,5000);tone(520,.1,"triangle",.12,.12);tone(780,.14,"triangle",.12,.2)},
@@ -778,7 +800,7 @@ function updTile(i){const t=TL[i],e=$("#t"+i);if(!e||!G)return;const o=G.owner[i
  const hs=e.querySelector(".hs");if(hs){const n=G.houses[i];hs.innerHTML=n===5?'<i class="H"></i>':'<i class="h"></i>'.repeat(n)}}
 const SLOT=[[-17,-17],[17,-17],[-17,17],[17,17]],VIS=[[-47,-4],[-47,28],[-12,46],[22,46]];
 function tokenXY(p){const b=tileBox(p.pos);let dx,dy;if(p.pos===10){if(p.jail){dx=19+SLOT[p.id][0]*.8;dy=-19+SLOT[p.id][1]*.8}else{dx=VIS[p.id][0];dy=VIS[p.id][1]}}else{dx=SLOT[p.id][0];dy=SLOT[p.id][1]}return[b.cx+dx,b.cy+dy]}
-function placeToken(p,instant){const e=$("#tk"+p.id);if(!e)return;const[x,y]=tokenXY(p);if(instant)e.style.transition="none";e.style.left=x+"px";e.style.top=y+"px";e.classList.toggle("gone",!!p.bankrupt);if(instant){e.offsetWidth;e.style.transition=""}}
+function placeToken(p,instant){const e=$("#tk"+p.id);if(!e)return;const[x,y]=tokenXY(p);if(instant)e.style.transition="none";e.style.setProperty("--x",x+"px");e.style.setProperty("--y",y+"px");e.classList.toggle("gone",!!p.bankrupt);if(instant){e.offsetWidth;e.style.transition=""}}
 function actTokens(){G.players.forEach(p=>{const e=$("#tk"+p.id);if(e)e.classList.toggle("act",p.id===G.cur&&!p.bankrupt)})}
 /* ---- camera: whole board at rest, chase view while a token moves ---- */
 const CAM={chase:false,rz:0};
