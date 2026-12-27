@@ -1,0 +1,46 @@
+plugins { id 'com.android.application' }
+
+def vCode = (project.findProperty('vCode') ?: '1') as int
+def vName = project.findProperty('vName') ?: '1.0.0'
+def ksFile = System.getenv('KS_FILE')
+
+android {
+    namespace 'com.almsaraltaly.tycooncity'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.almsaraltaly.tycooncity'
+        minSdk 24
+        targetSdk 34
+        versionCode vCode
+        versionName vName
+    }
+    buildFeatures { buildConfig true }
+    signingConfigs {
+        release {
+            if (ksFile) {
+                storeFile file(ksFile)
+                storePassword System.getenv('KS_PASS')
+                keyAlias 'tycoon'
+                keyPassword System.getenv('KS_PASS')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            shrinkResources false
+            signingConfig ksFile ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    lint { abortOnError false }
+    packaging { resources { excludes += ['/META-INF/{AL2.0,LGPL2.1}'] } }
+}
+
+dependencies {
+    implementation 'androidx.core:core:1.12.0'
+}

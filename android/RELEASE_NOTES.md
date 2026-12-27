@@ -1,0 +1,1 @@
+- تحسينات الأداء وقارئ صوت النظام / Performance and system voice
