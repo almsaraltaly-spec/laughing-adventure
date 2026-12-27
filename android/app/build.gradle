@@ -1,7 +1,9 @@
 plugins { id 'com.android.application' }
 
-def vCode = (project.findProperty('vCode') ?: '1') as int
-def vName = project.findProperty('vName') ?: '1.0.0'
+def vp = new Properties()
+file("${rootDir}/version.properties").withInputStream { vp.load(it) }
+def vCode = (project.findProperty('vCode') ?: vp.getProperty('versionCode')) as int
+def vName = project.findProperty('vName') ?: vp.getProperty('versionName')
 def ksFile = System.getenv('KS_FILE')
 
 android {
@@ -30,7 +32,7 @@ android {
         release {
             minifyEnabled false
             shrinkResources false
-            signingConfig ksFile ? signingConfigs.release : signingConfigs.debug
+            if (ksFile) { signingConfig signingConfigs.release }
         }
     }
     compileOptions {

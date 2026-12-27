@@ -3,6 +3,10 @@ name: build-apk
 on:
   push:
     branches: [game-updates]
+    paths-ignore:
+      - 'releases/**'
+      - 'unsigned/**'
+      - 'README.md'
   workflow_dispatch:
 
 permissions:
@@ -30,52 +34,19 @@ jobs:
       - name: Accept Android licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
-      - name: Prepare signing key
-        id: sign
-        env:
-          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
-          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
-        run: |
-          if [ -n "$KEYSTORE_B64" ] && [ -n "$KS_PASS" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/tycoon.jks"
-            echo "KS_FILE=$RUNNER_TEMP/tycoon.jks" >> "$GITHUB_ENV"
-            echo "KS_PASS=$KS_PASS" >> "$GITHUB_ENV"
-            echo "signed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Signing secrets (KEYSTORE_B64, KEYSTORE_PASSWORD) are missing. Building a TEST apk only; no release will be published."
-          fi
-
-      - name: Build APK
+      - name: Build unsigned APK
         working-directory: android
-        run: gradle --no-daemon assembleRelease -PvCode=${{ github.run_number }} -PvName=1.0.${{ github.run_number }}
+        run: gradle --no-daemon assembleRelease
 
-      - name: Collect APK
+      - name: Commit unsigned APK (signed afterwards with the private key)
         run: |
-          mkdir -p out
-          cp android/app/build/outputs/apk/release/app-release.apk out/tycoon-city.apk
-          ls -l out
-
-      - name: Upload APK (signed)
-        if: steps.sign.outputs.signed == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: tycoon-city-apk
-          path: out/tycoon-city.apk
-
-      - name: Upload APK (TEST, not updatable)
-        if: steps.sign.outputs.signed != 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: tycoon-city-apk-TEST-not-for-release
-          path: out/tycoon-city.apk
-
-      - name: Publish release
-        if: steps.sign.outputs.signed == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "game-v${{ github.run_number }}" out/tycoon-city.apk \
-            --target "$GITHUB_SHA" \
-            --title "Tycoon City 1.0.${{ github.run_number }}" \
-            --notes-file android/RELEASE_NOTES.md
+          mkdir -p unsigned
+          APK=$(ls android/app/build/outputs/apk/release/*.apk | head -n1)
+          cp "$APK" unsigned/tycoon-city-unsigned.apk
+          cp android/version.properties unsigned/version.properties
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add unsigned
+          git commit -m "ci: unsigned APK build [skip ci]" || echo "nothing to commit"
+          git pull --rebase origin game-updates || true
+          git push origin HEAD:game-updates

@@ -40,8 +40,8 @@ import java.util.concurrent.Executors;
 /** Tycoon City: a thin native shell around the game (WebView) with system TTS and in-app updates. */
 public class MainActivity extends Activity {
 
-    private static final String REPO = "almsaraltaly-spec/laughing-adventure";
-    private static final String TAG_PREFIX = "game-v";
+    private static final String BASE =
+            "https://raw.githubusercontent.com/almsaraltaly-spec/laughing-adventure/game-updates/releases/";
 
     private WebView web;
     private TextToSpeech tts;
@@ -53,6 +53,7 @@ public class MainActivity extends Activity {
     // update state
     private String updUrl = null;
     private long updSize = 0;
+    private String updSha = "";
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
@@ -285,7 +286,7 @@ public class MainActivity extends Activity {
 
     private void doCheck() {
         try {
-            HttpURLConnection c = open("https://api.github.com/repos/" + REPO + "/releases?per_page=20");
+            HttpURLConnection c = open(BASE + "version.json?t=" + System.currentTimeMillis());
             if (c.getResponseCode() != 200) { updState("err"); return; }
             StringBuilder sb = new StringBuilder();
             try (InputStream in = c.getInputStream()) {
@@ -293,36 +294,14 @@ public class MainActivity extends Activity {
                 int n;
                 while ((n = in.read(buf)) > 0) sb.append(new String(buf, 0, n, "UTF-8"));
             }
-            JSONArray arr = new JSONArray(sb.toString());
-            int best = -1;
-            JSONObject bestRel = null;
-            String bestUrl = null;
-            long bestSize = 0;
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject r = arr.getJSONObject(i);
-                if (r.optBoolean("draft") || r.optBoolean("prerelease")) continue;
-                String tag = r.optString("tag_name", "");
-                if (!tag.startsWith(TAG_PREFIX)) continue;
-                int code;
-                try { code = Integer.parseInt(tag.substring(TAG_PREFIX.length())); } catch (Exception e) { continue; }
-                JSONArray assets = r.optJSONArray("assets");
-                if (assets == null) continue;
-                for (int k = 0; k < assets.length(); k++) {
-                    JSONObject a = assets.getJSONObject(k);
-                    if (a.optString("name", "").endsWith(".apk") && code > best) {
-                        best = code; bestRel = r;
-                        bestUrl = a.optString("browser_download_url");
-                        bestSize = a.optLong("size");
-                    }
-                }
-            }
-            if (bestRel != null && best > BuildConfig.VERSION_CODE && bestUrl != null && !bestUrl.isEmpty()) {
-                updUrl = bestUrl;
-                updSize = bestSize;
-                String name = bestRel.optString("name", "");
-                if (name.isEmpty()) name = bestRel.optString("tag_name");
-                upd(new JSONObject().put("s", "avail").put("name", name)
-                        .put("notes", bestRel.optString("body", "")).put("size", bestSize).put("code", best));
+            JSONObject v = new JSONObject(sb.toString());
+            int code = v.getInt("versionCode");
+            if (code > BuildConfig.VERSION_CODE) {
+                updUrl = BASE + v.getString("apk") + "?t=" + System.currentTimeMillis();
+                updSize = v.optLong("size");
+                updSha = v.optString("sha256", "");
+                upd(new JSONObject().put("s", "avail").put("name", v.optString("versionName", String.valueOf(code)))
+                        .put("notes", v.optString("notes", "")).put("size", updSize).put("code", code));
             } else {
                 updState("none");
             }
@@ -359,7 +338,19 @@ public class MainActivity extends Activity {
             }
             File dst = updFile();
             if (dst.exists()) dst.delete();
-            if (got < 10000 || !part.renameTo(dst)) { updState("fail"); return; }
+            if (got < 10000) { part.delete(); updState("fail"); return; }
+            if (!updSha.isEmpty()) {
+                java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+                try (InputStream fin = new java.io.FileInputStream(part)) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = fin.read(buf)) > 0) md.update(buf, 0, n);
+                }
+                StringBuilder hx = new StringBuilder();
+                for (byte x : md.digest()) hx.append(String.format("%02x", x));
+                if (!hx.toString().equalsIgnoreCase(updSha)) { part.delete(); updState("fail"); return; }
+            }
+            if (!part.renameTo(dst)) { updState("fail"); return; }
             // sanity: must be this app and a newer version
             android.content.pm.PackageInfo pi = getPackageManager().getPackageArchiveInfo(dst.getAbsolutePath(), 0);
             if (pi == null || !getPackageName().equals(pi.packageName)) { dst.delete(); updState("fail"); return; }
